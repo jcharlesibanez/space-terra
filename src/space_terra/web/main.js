@@ -1,0 +1,663 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+
+const $ = (id) => document.getElementById(id);
+const report = (msg) => { try { window.pywebview?.api?.log(String(msg)); } catch (_) { /* ignore */ } };
+window.addEventListener('error', (e) => report(`${e.message} @ ${e.filename}:${e.lineno}`));
+window.addEventListener('unhandledrejection', (e) => report(`unhandled: ${e.reason?.message || ''} ${e.reason?.stack || e.reason}`));
+const api = () => window.pywebview.api;
+const RED = new THREE.Color('#ff2a1f');
+const REDUCED_MOTION = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmtYear = (y) => Math.floor(y).toLocaleString('en-US');
+const fmtPop = (m) => m >= 1000 ? `${(m / 1000).toPrecision(3)}B` : m >= 1 ? `${m.toPrecision(3)}M` : m >= 0.001 ? `${(m * 1000).toPrecision(3)}k` : `${Math.round(m * 1e6)}`;
+
+/* ------------------------------------------------------------------ scene */
+
+const viewport = $('viewport');
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setClearColor(0x000000, 1);
+viewport.appendChild(renderer.domElement);
+
+const labelRenderer = new CSS2DRenderer();
+labelRenderer.setSize(window.innerWidth, window.innerHeight);
+Object.assign(labelRenderer.domElement.style, { position: 'absolute', top: '0', left: '0', pointerEvents: 'none' });
+viewport.appendChild(labelRenderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.05, 5000);
+camera.position.set(0, 14, 38);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.07;
+controls.rotateSpeed = 0.6;
+controls.zoomSpeed = 0.8;
+controls.minDistance = 1.5;
+controls.maxDistance = 400;
+controls.autoRotate = !REDUCED_MOTION;
+controls.autoRotateSpeed = 0.25;
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.1, 0.55, 0.05);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+window.addEventListener('resize', () => {
+  const w = window.innerWidth, h = window.innerHeight;
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.setSize(w, h);
+  composer.setSize(w, h);
+  labelRenderer.setSize(w, h);
+});
+
+function canvasTexture(draw, size = 128) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  draw(c.getContext('2d'), size);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const TEX_GLOW = canvasTexture((g, s) => {
+  const r = g.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
+  r.addColorStop(0, 'rgba(255,255,255,1)');
+  r.addColorStop(0.12, 'rgba(255,255,255,0.85)');
+  r.addColorStop(0.3, 'rgba(255,255,255,0.22)');
+  r.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = r; g.fillRect(0, 0, s, s);
+});
+const TEX_RING = canvasTexture((g, s) => {
+  g.strokeStyle = 'rgba(255,255,255,1)';
+  g.lineWidth = s * 0.025;
+  g.beginPath(); g.arc(s / 2, s / 2, s * 0.42, 0, Math.PI * 2); g.stroke();
+}, 256);
+const TEX_DOT = canvasTexture((g, s) => {
+  const r = g.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
+  r.addColorStop(0, 'rgba(255,255,255,1)');
+  r.addColorStop(0.25, 'rgba(255,255,255,0.6)');
+  r.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = r; g.fillRect(0, 0, s, s);
+}, 64);
+
+function sprite(tex, color, opacity = 1, scale = 1) {
+  const m = new THREE.SpriteMaterial({ map: tex, color, transparent: true, opacity, depthWrite: false, blending: THREE.AdditiveBlending });
+  const s = new THREE.Sprite(m);
+  s.scale.setScalar(scale);
+  return s;
+}
+
+// distant dust for depth
+(function dust() {
+  const n = 2500, pos = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const u = Math.random() * 2 - 1, th = Math.random() * Math.PI * 2, r = 600 + Math.random() * 900;
+    const q = Math.sqrt(1 - u * u);
+    pos.set([r * q * Math.cos(th), r * u, r * q * Math.sin(th)], i * 3);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  scene.add(new THREE.Points(g, new THREE.PointsMaterial({ color: 0x5a3a36, size: 1.2, sizeAttenuation: false, transparent: true, opacity: 0.7 })));
+})();
+
+const world = new THREE.Group();
+scene.add(world);
+
+/* ------------------------------------------------------------------ state */
+
+let STATIC = null;
+let SNAP = null;
+let dispYear = 0;
+let eventCount = 0;
+let events = [];
+let selected = null;
+let hovered = null;
+let focusTarget = null;
+const civById = new Map();
+const starObjs = new Map();
+const flightObjs = new Map();
+const emissionObjs = new Map();
+const bursts = [];
+let gridGroup = null;
+
+/* ------------------------------------------------------------------ stars */
+
+function buildWorld(st) {
+  clearWorld();
+  STATIC = st;
+  const R = st.radius;
+  gridGroup = new THREE.Group();
+  const gridMat = new THREE.LineBasicMaterial({ color: RED, transparent: true, opacity: 0.07 });
+  for (let r = 5; r <= R + 5; r += 5) {
+    const pts = [];
+    for (let i = 0; i <= 128; i++) { const a = (i / 128) * Math.PI * 2; pts.push(new THREE.Vector3(Math.cos(a) * r, 0, Math.sin(a) * r)); }
+    gridGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), gridMat));
+  }
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2, r = Math.ceil(R / 5) * 5;
+    gridGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(Math.cos(a) * r, 0, Math.sin(a) * r)]), gridMat));
+  }
+  world.add(gridGroup);
+
+  const dropMat = new THREE.LineBasicMaterial({ color: RED, transparent: true, opacity: 0.16 });
+  for (const s of st.stars) {
+    const [x, y, z] = s.pos;
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+    const color = new THREE.Color(s.color);
+    const size = 0.45 + 0.28 * Math.log10(1 + s.lum * 4);
+    const core = sprite(TEX_GLOW, color, 0.9, size);
+    const halo = sprite(TEX_RING, RED, 0, size * 2.6);
+    const ring = sprite(TEX_RING, RED, 0, size * 4.2);
+    const pick = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, opacity: 0, depthWrite: false }));
+    pick.scale.setScalar(Math.max(1.4, size * 2.2));
+    pick.userData.starId = s.id;
+    g.add(core, halo, ring, pick);
+
+    const el = document.createElement('div');
+    el.className = 'label faint';
+    el.textContent = s.name;
+    const label = new CSS2DObject(el);
+    label.position.set(0, 0, 0);
+    g.add(label);
+    world.add(g);
+
+    const drop = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(x, y, z), new THREE.Vector3(x, 0, z)]), dropMat);
+    const foot = sprite(TEX_DOT, RED, 0.25, 0.18);
+    foot.position.set(x, 0, z);
+    world.add(drop, foot);
+    starObjs.set(s.id, { def: s, g, core, halo, ring, pick, el, label, size, life: 'none', phase: Math.random() * 10 });
+  }
+  const dist = Math.max(18, R * 2.6);
+  camera.position.set(0, dist * 0.42, dist);
+  controls.target.set(0, 0, 0);
+}
+
+function clearWorld() {
+  for (const o of [...world.children]) {
+    world.remove(o);
+    o.traverse?.((c) => { if (c.isCSS2DObject) c.element.remove(); c.geometry?.dispose?.(); });
+  }
+  starObjs.clear(); flightObjs.clear(); emissionObjs.clear(); bursts.length = 0;
+  events = []; eventCount = 0; SNAP = null; selected = null; dispYear = 0;
+}
+
+function updateStarStates(snap) {
+  const civsAt = new Map();
+  for (const c of snap.civs) {
+    if (!c.alive) continue;
+    if (!civsAt.has(c.star)) civsAt.set(c.star, []);
+    civsAt.get(c.star).push(c);
+  }
+  for (const s of snap.stars) {
+    const o = starObjs.get(s.id);
+    if (!o) continue;
+    o.life = s.life; o.settled = s.settled;
+    const civs = civsAt.get(s.id) || [];
+    o.thinking = civs.some((c) => c.thinking);
+    if (s.life === 'sapient') {
+      o.el.className = 'label sapient' + (selected === s.id ? ' selected' : '');
+      o.el.innerHTML = `${esc(o.def.name)} <b>${civs.map((c) => esc(c.name)).join(' · ')}</b>`;
+    } else if (s.life === 'primitive' || s.life === 'ruins') {
+      o.el.className = 'label' + (selected === s.id ? ' selected' : '');
+      o.el.textContent = o.def.name + (s.life === 'ruins' ? ' — silent' : '');
+    } else {
+      o.el.className = 'label faint' + (selected === s.id || hovered === s.id ? ' show selected' : '');
+      o.el.textContent = o.def.name;
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ flights */
+
+const flightLineMat = new THREE.LineDashedMaterial({ color: RED, transparent: true, opacity: 0.22, dashSize: 0.35, gapSize: 0.35 });
+const trailMat = new THREE.LineBasicMaterial({ color: 0xffb3aa, transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending });
+
+function starPos(id) { const p = STATIC.stars[id].pos; return new THREE.Vector3(p[0], p[1], p[2]); }
+
+function syncFlights(snap) {
+  const live = new Set();
+  for (const f of snap.flights) {
+    live.add(f.id);
+    if (flightObjs.has(f.id)) continue;
+    const a = starPos(f.from), b = starPos(f.to);
+    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([a, b]), flightLineMat);
+    line.computeLineDistances();
+    const dot = sprite(TEX_DOT, f.crewed ? new THREE.Color('#ffffff') : new THREE.Color('#ffc8c0'), 1, f.crewed ? 0.55 : 0.32);
+    const trail = new THREE.Line(new THREE.BufferGeometry().setFromPoints([a, a.clone()]), trailMat);
+    world.add(line, dot, trail);
+    flightObjs.set(f.id, { f, a, b, line, dot, trail });
+  }
+  for (const [id, o] of flightObjs) {
+    if (!live.has(id)) {
+      world.remove(o.line, o.dot, o.trail);
+      o.line.geometry.dispose(); o.trail.geometry.dispose();
+      flightObjs.delete(id);
+    }
+  }
+}
+
+function animateFlights() {
+  for (const o of flightObjs.values()) {
+    const { f, a, b } = o;
+    const t = THREE.MathUtils.clamp((dispYear - f.t0) / Math.max(1e-6, f.t1 - f.t0), 0, 1);
+    const p = a.clone().lerp(b, t);
+    o.dot.position.copy(p);
+    const trailLen = Math.min(a.distanceTo(p), 1.6);
+    const tail = p.clone().add(a.clone().sub(b).normalize().multiplyScalar(trailLen));
+    const arr = o.trail.geometry.attributes.position.array;
+    arr.set([tail.x, tail.y, tail.z, p.x, p.y, p.z]);
+    o.trail.geometry.attributes.position.needsUpdate = true;
+  }
+}
+
+/* ------------------------------------------------------------------ emissions (light-speed shells and beams) */
+
+const SHELL_GEO = new THREE.SphereGeometry(1, 64, 32);
+function shellMaterial(color) {
+  return new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    uniforms: { uColor: { value: new THREE.Color(color) }, uOpacity: { value: 0.0 } },
+    vertexShader: `varying vec3 vN; varying vec3 vV;
+      void main(){ vec4 mv = modelViewMatrix * vec4(position,1.0); vN = normalize(normalMatrix*normal); vV = normalize(-mv.xyz); gl_Position = projectionMatrix*mv; }`,
+    fragmentShader: `uniform vec3 uColor; uniform float uOpacity; varying vec3 vN; varying vec3 vV;
+      void main(){ float rim = 1.0 - abs(dot(vN, vV)); float a = pow(rim, 2.6) * uOpacity; gl_FragColor = vec4(uColor * a, a); }`,
+  });
+}
+
+function syncEmissions(snap) {
+  const live = new Set();
+  for (const e of snap.emissions) {
+    live.add(e.id);
+    if (emissionObjs.has(e.id)) continue;
+    const origin = starPos(e.origin);
+    if (e.toward === null || e.toward === undefined) {
+      const mesh = new THREE.Mesh(SHELL_GEO, shellMaterial(e.kind === 'report' ? '#ff8a7a' : '#ff2a1f'));
+      mesh.position.copy(origin);
+      mesh.scale.setScalar(0.001);
+      world.add(mesh);
+      emissionObjs.set(e.id, { e, mesh, origin });
+    } else {
+      const dest = starPos(e.toward);
+      const dir = dest.clone().sub(origin);
+      const len = dir.length(); dir.normalize();
+      const mat = new THREE.LineBasicMaterial({ color: e.kind === 'report' ? 0xff9a8a : 0xff3a2a, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending });
+      const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([origin, origin.clone()]), mat);
+      const head = sprite(TEX_DOT, e.kind === 'report' ? new THREE.Color('#ff9a8a') : RED, 1, 0.35);
+      world.add(line, head);
+      emissionObjs.set(e.id, { e, line, head, origin, dir, len });
+    }
+  }
+  for (const [id, o] of emissionObjs) {
+    const r = dispYear - o.e.t0;
+    const gone = !live.has(id) && (o.mesh ? r - o.e.dur > (STATIC.radius * 2 + 2) : r - Math.max(o.e.dur, 0.5) > o.len);
+    if (gone) removeEmission(id, o);
+  }
+}
+
+function removeEmission(id, o) {
+  if (o.mesh) { world.remove(o.mesh); o.mesh.material.dispose(); }
+  if (o.line) { world.remove(o.line, o.head); o.line.geometry.dispose(); o.line.material.dispose(); }
+  emissionObjs.delete(id);
+}
+
+function animateEmissions() {
+  const maxR = STATIC ? STATIC.radius * 2 + 2 : 40;
+  for (const [id, o] of emissionObjs) {
+    const r = dispYear - o.e.t0;
+    if (o.mesh) {
+      if (r <= 0) { o.mesh.visible = false; continue; }
+      o.mesh.visible = true;
+      o.mesh.scale.setScalar(Math.max(0.01, r));
+      const fade = Math.max(0, 1 - r / maxR);
+      o.mesh.material.uniforms.uOpacity.value = 0.85 * fade * fade;
+      if (r > maxR) removeEmission(id, o);
+    } else {
+      const head = Math.min(r, o.len);
+      const tail = Math.max(0, Math.min(r - Math.max(o.e.dur, 0.6), o.len));
+      if (r <= 0 || tail >= o.len) { o.line.visible = o.head.visible = false; if (tail >= o.len) removeEmission(id, o); continue; }
+      o.line.visible = o.head.visible = true;
+      const a = o.origin.clone().addScaledVector(o.dir, tail), b = o.origin.clone().addScaledVector(o.dir, head);
+      o.line.geometry.attributes.position.array.set([a.x, a.y, a.z, b.x, b.y, b.z]);
+      o.line.geometry.attributes.position.needsUpdate = true;
+      o.head.position.copy(b);
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ bursts (arrivals, impacts, awakenings) */
+
+const BURST_KINDS = { arrival: '#ffc8c0', impact: '#ffffff', settlement: '#ff2a1f', sapience: '#ff2a1f', contact: '#ff2a1f', extinction: '#8a6560', panspermia: '#ff8a7a', technosignature: '#ff2a1f' };
+function burst(starId, color) {
+  const o = starObjs.get(starId);
+  if (!o) return;
+  const s = sprite(TEX_RING, new THREE.Color(color), 1, 0.2);
+  s.position.copy(o.g.position);
+  world.add(s);
+  bursts.push({ s, t: 0 });
+}
+function animateBursts(dt) {
+  for (let i = bursts.length - 1; i >= 0; i--) {
+    const b = bursts[i];
+    b.t += dt;
+    const k = b.t / 2.4;
+    b.s.scale.setScalar(0.3 + k * 5);
+    b.s.material.opacity = Math.max(0, 1 - k);
+    if (k >= 1) { world.remove(b.s); b.s.material.dispose(); bursts.splice(i, 1); }
+  }
+}
+
+/* ------------------------------------------------------------------ render loop */
+
+const clock = new THREE.Clock();
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.1);
+  const t = clock.elapsedTime;
+  if (SNAP) {
+    const gap = SNAP.year - dispYear;
+    if (gap > 0) dispYear += gap * (1 - Math.exp(-dt * (gap > 300 ? 8 : 1.8)));
+    if (SNAP.year - dispYear < 0.01) dispYear = SNAP.year;
+    $('year').textContent = fmtYear(dispYear);
+  }
+  for (const o of starObjs.values()) {
+    const pulse = REDUCED_MOTION ? 0.5 : 0.5 + 0.5 * Math.sin(t * 1.6 + o.phase);
+    if (o.life === 'sapient') {
+      o.core.material.opacity = 1;
+      o.core.scale.setScalar(o.size * 1.25);
+      o.halo.material.opacity = (o.thinking ? 0.55 + 0.4 * pulse : 0.35);
+      o.halo.scale.setScalar(o.size * (2.6 + (o.thinking ? 0.4 * pulse : 0)));
+      o.ring.material.opacity = o.settled ? 0.25 : 0;
+    } else if (o.life === 'primitive') {
+      o.core.material.opacity = 0.85;
+      o.core.scale.setScalar(o.size);
+      o.halo.material.opacity = 0.07 + 0.08 * pulse;
+      o.ring.material.opacity = 0;
+    } else if (o.life === 'ruins') {
+      o.core.material.opacity = 0.55;
+      o.halo.material.opacity = 0.08;
+      o.halo.material.color.set('#6e5753');
+      o.ring.material.opacity = 0;
+    } else {
+      o.core.material.opacity = 0.5;
+      o.core.scale.setScalar(o.size * 0.8);
+      o.halo.material.opacity = 0;
+      o.ring.material.opacity = 0;
+    }
+    if (selected === o.def.id) { o.ring.material.opacity = 0.7; o.ring.scale.setScalar(o.size * 4.2 + 0.25 * pulse); }
+  }
+  animateFlights();
+  animateEmissions();
+  animateBursts(dt);
+  if (focusTarget) {
+    controls.target.lerp(focusTarget, 1 - Math.exp(-dt * 4));
+    if (controls.target.distanceTo(focusTarget) < 0.01) focusTarget = null;
+  }
+  controls.update();
+  composer.render();
+  labelRenderer.render(scene, camera);
+  if (frameEvery && performance.now() - lastFrame > frameEvery) {
+    lastFrame = performance.now();
+    api().save_frame(renderer.domElement.toDataURL('image/png'), document.getElementById('hud').innerText);
+  }
+}
+let frameEvery = 0, lastFrame = 0;
+animate();
+
+/* ------------------------------------------------------------------ picking */
+
+const ray = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
+let downAt = null;
+function pickStar(ev) {
+  if (!STATIC) return null;
+  ndc.set((ev.clientX / window.innerWidth) * 2 - 1, -(ev.clientY / window.innerHeight) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  const hits = ray.intersectObjects([...starObjs.values()].map((o) => o.pick), false);
+  return hits.length ? hits[0].object.userData.starId : null;
+}
+renderer.domElement.addEventListener('pointerdown', (e) => { downAt = [e.clientX, e.clientY]; controls.autoRotate = false; $('b-rotate').classList.remove('on'); });
+renderer.domElement.addEventListener('pointermove', (e) => {
+  const id = pickStar(e);
+  if (id !== hovered) {
+    hovered = id;
+    renderer.domElement.style.cursor = id === null ? 'default' : 'pointer';
+    if (SNAP) updateStarStates(SNAP);
+  }
+});
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 4) return;
+  const id = pickStar(e);
+  if (id !== null) select(id); else closeDetail();
+});
+
+/* ------------------------------------------------------------------ HUD */
+
+function renderPhase(s) {
+  const el = $('phase');
+  if (s.error) { el.innerHTML = `<span class="pulse">■</span> halted — see error`; return; }
+  if (s.paused && s.phase === 'idle') { el.textContent = 'PAUSED'; return; }
+  if (s.phase === 'thinking') {
+    const names = s.thinking.map((id) => civById.get(id)?.name).filter(Boolean);
+    const awake = s.civs.filter((c) => c.alive).length;
+    el.innerHTML = `<span class="pulse">●</span> ${names.length ? `${esc(names.join(', '))} deliberating` : 'minds deliberating'} <span style="color:var(--ink-3)">· ${awake} civilizations · last turn ${s.last_tick_seconds.toFixed(1)}s</span>`;
+  } else {
+    el.innerHTML = `<span style="color:var(--ink-3)">${s.agent === 'llm' ? esc(s.model) : 'scripted minds'} · turn ${s.tick} · ${s.years_per_tick} yrs/turn</span>`;
+  }
+}
+
+function renderCivList(s) {
+  const living = s.civs.filter((c) => c.alive).sort((a, b) => b.pop - a.pop);
+  const dead = s.civs.filter((c) => !c.alive);
+  const row = (c) => `<div class="civ-row ${c.alive ? '' : 'dead'}" data-star="${c.star}">
+      <i class="tk ${c.thinking ? 'on' : ''}"></i><span class="nm">${esc(c.name)}</span><span class="pp">${c.alive ? fmtPop(c.pop) : '—'}</span></div>`;
+  $('civlist').innerHTML = `<div class="section-title">CIVILIZATIONS</div>` + living.map(row).join('') + dead.map(row).join('');
+}
+$('civlist').addEventListener('click', (e) => { const r = e.target.closest('.civ-row'); if (r) select(+r.dataset.star); });
+
+function renderLog() {
+  const all = $('log-all').checked;
+  const list = events.filter((e) => all || e.major).slice(-150);
+  $('log-items').innerHTML = list.reverse().map((e) =>
+    `<li class="k-${e.kind} ${e.major ? 'major' : ''}" data-star="${e.stars.at(-1) ?? ''}"><span class="y">${fmtYear(e.year)}</span><span>${esc(e.text)}</span></li>`).join('');
+}
+$('log-all').addEventListener('change', renderLog);
+$('log-items').addEventListener('click', (e) => { const li = e.target.closest('li'); if (li && li.dataset.star !== '') select(+li.dataset.star); });
+
+/* ------------------------------------------------------------------ detail panel */
+
+async function select(id) {
+  selected = id;
+  focusTarget = starObjs.get(id)?.g.position.clone() ?? null;
+  if (SNAP) updateStarStates(SNAP);
+  $('detail').classList.remove('hidden');
+  await refreshDetail();
+}
+function closeDetail() {
+  selected = null;
+  $('detail').classList.add('hidden');
+  if (SNAP) updateStarStates(SNAP);
+}
+$('detail-close').addEventListener('click', closeDetail);
+
+let detailOpenState = {};
+async function refreshDetail() {
+  if (selected === null) return;
+  const d = await api().star(selected);
+  if (!d || d.id !== selected) return;
+  // keep <details> open/closed across refreshes
+  document.querySelectorAll('#detail-body details[data-k]').forEach((el) => { detailOpenState[el.dataset.k] = el.open; });
+  const body = $('detail-body');
+  const scroll = $('detail').scrollTop;
+  body.innerHTML = renderStar(d);
+  document.querySelectorAll('#detail-body details[data-k]').forEach((el) => { if (detailOpenState[el.dataset.k] !== undefined) el.open = detailOpenState[el.dataset.k]; });
+  $('detail').scrollTop = scroll;
+}
+
+const kv = (obj) => `<dl class="kv">${Object.entries(obj).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
+
+function renderStar(d) {
+  const w = d.world;
+  let h = `<h2>${esc(d.name)}</h2>
+    <div class="sub">${esc(d.spectral)}-type star · ${d.lum.toFixed(2)} L☉ · ${d.pos.map((v) => v.toFixed(1)).join(', ')} ly</div>
+    <h4>World</h4>${kv({ biosphere: w.complexity === null ? 'none' : `complexity ${w.complexity}`, biomass: w.biomass, 'open habitat': w.capacity, ...w.deposits })}`;
+  if (d.visitors.length) h += `<h4>Objects that came here</h4><ul class="mem">${d.visitors.map((v) => `<li>${esc(v)}</li>`).join('')}</ul>`;
+  for (const c of d.civs) h += renderCiv(c);
+  return h;
+}
+
+function renderCiv(c) {
+  const lt = c.last_turn || {};
+  const thoughts = (lt.thoughts || []).filter((t) => t && t !== '(scripted policy)');
+  const acts = lt.actions || [];
+  const labor = Object.entries(c.labor).map(([k, v]) => `<div><span>${esc(k.replace('extract_', 'mine '))}</span> ${(v * 100).toFixed(0)}%<div class="bar"><i style="width:${Math.min(100, v * 100)}%"></i></div></div>`).join('');
+  const skills = Object.entries(c.skills).map(([k, v]) => `<div><span>${esc(k.replace('extract_', 'mine '))}</span> ${v < 1 ? (v * 100).toPrecision(3) + '%' : '×' + v.toPrecision(3)}</div>`).join('');
+  let h = `<h3>${esc(c.name)} <small>${c.alive ? esc(c.population) : `extinct ${fmtYear(c.death)}`}</small></h3>
+    <p class="species">${esc(c.species)}${c.parent ? ` Settlers from the ${esc(c.parent)}.` : ''}</p>`;
+  if (lt.year !== undefined) {
+    h += `<h4>Year ${fmtYear(lt.year)} — their deliberation</h4>`;
+    h += thoughts.length ? thoughts.slice(0, 4).map((t) => `<div class="thought">${esc(t)}</div>`).join('') : `<div class="sub">${lt.error ? esc(lt.error) : 'no words'}</div>`;
+    if (acts.length) h += `<ul class="acts">${acts.map((a) => `<li class="${a.ok ? '' : 'fail'}"><b>${esc(a.verb)}</b> ${a.ok ? '' : '✗ '}${esc(a.result.slice(0, 220))}</li>`).join('')}</ul>`;
+  }
+  h += `<h4>State</h4>${kv({ population: c.population, room: c.capacity, fed: `${c.fed}×`, 'energy reserve': c.energy_reserve, 'energy income': c.energy_income, 'radio leakage': c.leak, ...c.installed })}`;
+  h += `<h4>Labor</h4><div class="skills">${labor || '<div class="sub">idle</div>'}</div>`;
+  h += `<h4>Stock</h4>${kv(c.stocks)}`;
+  if (c.objects.length) h += `<h4>Objects</h4><ul class="mem">${c.objects.map((o) => `<li>${esc(o)}</li>`).join('')}</ul>`;
+  if (c.knows.technosignatures.length || c.knows.biosignatures.length)
+    h += `<h4>Has detected</h4>${kv({ 'artificial radiation': c.knows.technosignatures.join(', ') || '—', 'living worlds': c.knows.biosignatures.join(', ') || '—' })}`;
+  h += `<details data-k="skills-${c.id}"><summary>Skills</summary><div class="skills">${skills}</div></details>`;
+  h += `<details data-k="mem-${c.id}"><summary>Notes (${c.memory.length})</summary><ul class="mem">${c.memory.slice().reverse().map((m) => `<li>${esc(m)}</li>`).join('')}</ul></details>`;
+  if ((lt.news || []).length) h += `<details data-k="news-${c.id}"><summary>What reached them (${lt.news.length})</summary><ul class="mem news">${lt.news.map((m) => `<li>${esc(m)}</li>`).join('')}</ul></details>`;
+  if (c.history.length > 1) h += `<details data-k="hist-${c.id}"><summary>Earlier turns</summary>${c.history.slice(1).map((t) => `<h4>Year ${fmtYear(t.year)}</h4>${t.thoughts.filter((x) => x !== '(scripted policy)').map((x) => `<div class="thought">${esc(x)}</div>`).join('')}<ul class="acts">${t.actions.map((a) => `<li>${esc(a)}</li>`).join('')}</ul>`).join('')}</details>`;
+  return h;
+}
+
+/* ------------------------------------------------------------------ polling */
+
+let polling = null, busy = false, lastDetail = 0;
+async function poll() {
+  if (busy) return;
+  busy = true;
+  try {
+    const s = await api().snapshot(eventCount);
+    if (!s) return;
+    const fresh = s.events;
+    eventCount = s.event_count;
+    if (fresh.length) {
+      events.push(...fresh);
+      if (events.length > 2000) events = events.slice(-1500);
+      for (const e of fresh) if (BURST_KINDS[e.kind] && e.stars.length) burst(e.stars.at(-1), BURST_KINDS[e.kind]);
+      renderLog();
+    }
+    const newTick = !SNAP || s.tick !== SNAP.tick;
+    SNAP = s;
+    civById.clear(); for (const c of s.civs) civById.set(c.id, c);
+    updateStarStates(s);
+    syncFlights(s);
+    syncEmissions(s);
+    renderPhase(s);
+    renderCivList(s);
+    $('b-play').textContent = s.paused ? '▶' : '❚❚';
+    $('b-play').classList.toggle('on', s.paused);
+    if (document.activeElement !== $('b-years')) $('b-years').value = s.years_per_tick;
+    const err = $('error');
+    if (s.error) { err.textContent = s.error; err.classList.remove('hidden'); } else err.classList.add('hidden');
+    if (selected !== null && (newTick || performance.now() - lastDetail > 2500)) { lastDetail = performance.now(); refreshDetail(); }
+  } catch (e) {
+    report(e?.stack || e);
+  } finally {
+    busy = false;
+  }
+}
+
+/* ------------------------------------------------------------------ setup */
+
+function mixText() {
+  const a = +$('f-sapient').value, b = +$('f-primitive').value, c = +$('f-none').value, t = a + b + c || 1;
+  $('o-mix').textContent = `${Math.round(100 * a / t)} / ${Math.round(100 * b / t)} / ${Math.round(100 * c / t)} %`;
+}
+['f-sapient', 'f-primitive', 'f-none'].forEach((id) => $(id).addEventListener('input', mixText));
+$('f-stars').addEventListener('input', () => { $('o-stars').textContent = $('f-stars').value; });
+$('f-agent').addEventListener('change', () => { $('f-model').disabled = $('f-agent').value !== 'llm'; });
+
+async function initSetup() {
+  const d = await api().defaults();
+  $('f-stars').value = d.n_stars; $('o-stars').textContent = d.n_stars;
+  $('f-years').value = d.years_per_tick;
+  $('f-conc').value = d.concurrency;
+  $('f-every').value = d.decide_every;
+  $('f-agent').value = d.agent;
+  if (d.seed !== null) $('f-seed').value = d.seed;
+  const models = d.models.length ? d.models : [d.model];
+  $('f-model').innerHTML = models.map((m) => `<option ${m === d.model ? 'selected' : ''}>${esc(m)}</option>`).join('');
+  const note = $('setup-note');
+  if (!d.models.length) { note.textContent = 'Ollama is not reachable. Start it (ollama serve) or choose scripted minds.'; note.classList.add('warn'); }
+  else { note.textContent = `${d.models.length} local model${d.models.length > 1 ? 's' : ''} found. Each civilization is one mind.`; note.classList.remove('warn'); }
+  mixText();
+  frameEvery = d.frame_every || 0;
+  if (d.autostart) { d.autostart = false; $('begin').click(); }
+}
+
+$('begin').addEventListener('click', async () => {
+  $('begin').disabled = true;
+  try {
+    const cfg = {
+      n_stars: +$('f-stars').value,
+      mix: { sapient: +$('f-sapient').value, primitive: +$('f-primitive').value, none: +$('f-none').value },
+      years_per_tick: +$('f-years').value || 10,
+      seed: $('f-seed').value.trim() === '' ? null : +$('f-seed').value,
+      agent: $('f-agent').value,
+      model: $('f-model').value,
+      concurrency: +$('f-conc').value || 1,
+      decide_every: +$('f-every').value || 1,
+    };
+    const st = await api().start(cfg);
+    buildWorld(st);
+    $('setup').classList.add('hidden');
+    $('hud').classList.remove('hidden');
+    renderLog();
+    polling = setInterval(poll, 450);
+    poll();
+  } finally {
+    $('begin').disabled = false;
+  }
+});
+
+/* ------------------------------------------------------------------ controls */
+
+$('b-play').addEventListener('click', () => (SNAP?.paused ? api().resume() : api().pause()));
+$('b-step').addEventListener('click', () => { api().pause(); api().step(); });
+$('b-years').addEventListener('change', () => api().set_years_per_tick(+$('b-years').value || 10));
+$('b-rotate').addEventListener('click', () => { controls.autoRotate = !controls.autoRotate; $('b-rotate').classList.toggle('on', controls.autoRotate); });
+$('b-rotate').classList.toggle('on', controls.autoRotate);
+$('b-new').addEventListener('click', async () => {
+  await api().stop();
+  clearInterval(polling);
+  clearWorld();
+  closeDetail();
+  $('hud').classList.add('hidden');
+  $('setup').classList.remove('hidden');
+  initSetup();
+});
+window.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || !SNAP) return;
+  if (e.code === 'Space') { e.preventDefault(); $('b-play').click(); }
+  if (e.key === 'r' || e.key === 'R') $('b-rotate').click();
+  if (e.key === 'Escape') closeDetail();
+  if (e.key === 'n' || e.key === 'N') $('b-step').click();
+});
+
+let setupStarted = false;
+function boot() { if (setupStarted) return; setupStarted = true; initSetup().catch((e) => report(e?.stack || e)); }
+if (typeof window.pywebview?.api?.defaults === 'function') boot();
+else window.addEventListener('pywebviewready', boot);

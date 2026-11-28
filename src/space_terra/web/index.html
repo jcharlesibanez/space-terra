@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>space-terra</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+    { "imports": {
+        "three": "./vendor/three/build/three.module.js",
+        "three/addons/": "./vendor/three/examples/jsm/"
+    } }
+  </script>
+</head>
+<body>
+  <div id="viewport"></div>
+
+  <!-- setup -->
+  <section id="setup" class="screen">
+    <div class="setup-inner">
+      <h1 class="wordmark">SPACE<span>—</span>TERRA</h1>
+      <p class="tagline">A volume of stars. Some hold minds. Nothing outruns light.</p>
+
+      <div class="field">
+        <label for="f-stars">Stars <output id="o-stars">20</output></label>
+        <input id="f-stars" type="range" min="5" max="100" value="20">
+      </div>
+      <div class="field">
+        <label>Life <output id="o-mix"></output></label>
+        <div class="mix">
+          <span>minds</span><input id="f-sapient" type="range" min="0" max="100" value="15">
+          <span>simple life</span><input id="f-primitive" type="range" min="0" max="100" value="30">
+          <span>barren</span><input id="f-none" type="range" min="0" max="100" value="55">
+        </div>
+      </div>
+      <div class="row">
+        <div class="field">
+          <label for="f-years">Years per turn</label>
+          <input id="f-years" type="number" min="1" max="1000" value="10">
+        </div>
+        <div class="field">
+          <label for="f-seed">Seed</label>
+          <input id="f-seed" type="text" placeholder="random">
+        </div>
+      </div>
+      <div class="row">
+        <div class="field">
+          <label for="f-agent">Minds</label>
+          <select id="f-agent">
+            <option value="llm">local LLM</option>
+            <option value="mock">scripted (no LLM)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="f-model">Model</label>
+          <select id="f-model"></select>
+        </div>
+      </div>
+      <div class="row">
+        <div class="field">
+          <label for="f-conc">Parallel minds</label>
+          <input id="f-conc" type="number" min="1" max="16" value="2">
+        </div>
+        <div class="field">
+          <label for="f-every">Each mind acts every N turns</label>
+          <input id="f-every" type="number" min="1" max="20" value="1">
+        </div>
+      </div>
+      <p id="setup-note" class="note"></p>
+      <button id="begin" class="btn primary">Begin</button>
+    </div>
+  </section>
+
+  <!-- running HUD -->
+  <section id="hud" class="hidden">
+    <header id="topbar">
+      <div class="brand">SPACE<span>—</span>TERRA</div>
+      <div class="clock">
+        <div class="year-label">YEAR</div>
+        <div id="year">0</div>
+      </div>
+      <div id="phase" class="phase"></div>
+      <div class="controls">
+        <button id="b-play" class="btn" title="Pause / resume (space)">❚❚</button>
+        <button id="b-step" class="btn" title="Advance one turn">STEP</button>
+        <label class="ypt">YRS/TURN <input id="b-years" type="number" min="1" max="1000" value="10"></label>
+        <button id="b-rotate" class="btn" title="Auto-rotate (R)">ORBIT</button>
+        <button id="b-new" class="btn" title="New simulation">NEW</button>
+      </div>
+    </header>
+
+    <aside id="civlist" class="panel-left"></aside>
+
+    <section id="log" class="log">
+      <div class="log-head"><span>RECORD</span>
+        <label><input id="log-all" type="checkbox"> all events</label></div>
+      <ol id="log-items"></ol>
+    </section>
+
+    <aside id="detail" class="detail hidden">
+      <button id="detail-close" class="close" title="Close (esc)">×</button>
+      <div id="detail-body"></div>
+    </aside>
+
+    <div id="legend" class="legend">
+      <div><i class="dot sapient"></i>minds</div>
+      <div><i class="dot primitive"></i>simple life</div>
+      <div><i class="dot none"></i>barren</div>
+      <div><i class="glyph shell"></i>signal (light speed)</div>
+      <div><i class="glyph craft"></i>object in flight</div>
+    </div>
+    <div id="error" class="error hidden"></div>
+  </section>
+
+  <script type="module" src="main.js"></script>
+</body>
+</html>
