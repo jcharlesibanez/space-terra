@@ -13,7 +13,13 @@ def parse(argv=None) -> argparse.Namespace:
     p.add_argument("--seed", type=int, default=None)
     p.add_argument("--years-per-tick", type=float, default=10.0)
     p.add_argument("--agent", choices=["llm", "mock"], default="llm")
-    p.add_argument("--model", default="qwen3.5:4b")
+    p.add_argument("--backend", choices=["mlx", "ollama"], default="mlx",
+                   help="mlx: run the model in-process (Apple Silicon); ollama: use a running Ollama server")
+    p.add_argument("--model", default="qwen3.5:4b", help="Ollama model name")
+    p.add_argument("--mlx-model", default="mlx-community/Qwen3.5-4B-4bit", help="MLX model (Hugging Face repo)")
+    p.add_argument("--routine-model", default="mlx-community/Qwen3.5-2B-4bit",
+                   help="smaller MLX model for routine turns; pass '' to use the main model for every turn")
+    p.add_argument("--replay", metavar="RUN_DIR", help="play back a recorded run, e.g. runs/20261128-0100-seed5")
     p.add_argument("--host", default=None, help="Ollama host, e.g. http://localhost:11434")
     p.add_argument("--concurrency", type=int, default=2, help="simultaneous LLM turns")
     p.add_argument("--decide-every", type=int, default=1, help="each civ acts every N ticks")
@@ -24,7 +30,8 @@ def parse(argv=None) -> argparse.Namespace:
 
 def config_from(args: argparse.Namespace) -> RunConfig:
     return RunConfig(n_stars=args.stars, seed=args.seed, years_per_tick=args.years_per_tick, agent=args.agent,
-                     model=args.model, host=args.host, concurrency=args.concurrency,
+                     backend=args.backend, model=args.model, mlx_model=args.mlx_model,
+                     routine_model=args.routine_model or None, host=args.host, concurrency=args.concurrency,
                      decide_every=args.decide_every, think=args.think)
 
 
@@ -38,4 +45,4 @@ def main(argv=None) -> None:
         return
     from .app import run_app
 
-    run_app(cfg, autostart=args.autostart)
+    run_app(cfg, autostart=args.autostart, replay=args.replay)

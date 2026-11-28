@@ -47,7 +47,8 @@
         <div class="field">
           <label for="f-agent">Minds</label>
           <select id="f-agent">
-            <option value="llm">local LLM</option>
+            <option value="mlx">local LLM · MLX (in-process)</option>
+            <option value="ollama">local LLM · Ollama</option>
             <option value="mock">scripted (no LLM)</option>
           </select>
         </div>
@@ -68,6 +69,10 @@
       </div>
       <p id="setup-note" class="note"></p>
       <button id="begin" class="btn primary">Begin</button>
+      <div id="replay-pick" class="replay-pick hidden">
+        <label for="f-run">Or watch a recorded run</label>
+        <div class="replay-row"><select id="f-run"></select><button id="b-replay" class="btn">Replay</button></div>
+      </div>
     </div>
   </section>
 
@@ -80,10 +85,15 @@
         <div id="year">0</div>
       </div>
       <div id="phase" class="phase"></div>
+      <div class="memstat" title="System memory in use"><span>MEM</span> <b id="mem">—</b></div>
       <div class="controls">
         <button id="b-play" class="btn" title="Pause / resume (space)">❚❚</button>
         <button id="b-step" class="btn" title="Advance one turn">STEP</button>
-        <label class="ypt">YRS/TURN <input id="b-years" type="number" min="1" max="1000" value="10"></label>
+        <label class="ypt" id="years-wrap">YRS/TURN <input id="b-years" type="number" min="1" max="1000" value="10"></label>
+        <label class="ypt hidden" id="speed-wrap">SPEED <select id="b-speed">
+          <option value="1">1 turn/s</option><option value="4" selected>4 turns/s</option>
+          <option value="16">16 turns/s</option><option value="64">64 turns/s</option><option value="1000">max</option>
+        </select></label>
         <button id="b-rotate" class="btn" title="Auto-rotate (R)">ORBIT</button>
         <button id="b-new" class="btn" title="New simulation">NEW</button>
       </div>
@@ -92,9 +102,14 @@
     <aside id="civlist" class="panel-left"></aside>
 
     <section id="log" class="log">
-      <div class="log-head"><span>RECORD</span>
-        <label><input id="log-all" type="checkbox"> all events</label></div>
+      <div class="log-head">
+        <span class="tabs" role="tablist">
+          <button id="tab-record" class="tab on" role="tab" aria-selected="true">RECORD</button>
+          <button id="tab-space" class="tab" role="tab" aria-selected="false">IN SPACE <b id="space-count">0</b></button>
+        </span>
+        <label id="log-all-wrap"><input id="log-all" type="checkbox"> all events</label></div>
       <ol id="log-items"></ol>
+      <ol id="space-items" class="hidden"></ol>
     </section>
 
     <aside id="detail" class="detail hidden">
@@ -107,7 +122,9 @@
       <div><i class="dot primitive"></i>simple life</div>
       <div><i class="dot none"></i>barren</div>
       <div><i class="glyph shell"></i>signal (light speed)</div>
-      <div><i class="glyph craft"></i>object in flight</div>
+      <div><i class="glyph craft"></i>probe or object in flight</div>
+      <div><i class="glyph craft crew"></i>crewed vessel</div>
+      <div><i class="glyph craft strike"></i>will not brake: impact</div>
     </div>
     <div id="error" class="error hidden"></div>
   </section>

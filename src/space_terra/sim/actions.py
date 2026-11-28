@@ -80,6 +80,10 @@ def assemble(world: World, civ: Civ, name: str = "", **materials) -> str:
         comp[m] = max(0.0, _num(v, m))
     if sum(comp.values()) <= 0:
         raise ActionError("An object needs some material (tonnes of volatiles, silicates, metals, fissiles, biomass).")
+    # minds see stock rounded to 3 figures; asking for the displayed amount means "all of it"
+    for m, v in comp.items():
+        if civ.stocks[m] < v <= civ.stocks[m] * 1.005:
+            comp[m] = civ.stocks[m]
     short = {m: (v, civ.stocks[m]) for m, v in comp.items() if v > civ.stocks[m] + 1e-9}
     if short:
         raise ActionError("Not enough material in stock: " + "; ".join(
@@ -234,6 +238,7 @@ def launch(world: World, civ: Civ, object_id, target_star, speed_c, decelerate=F
     civ.experience["launch"] += n["kinetic_pj"]
     obj.status = "inflight"
     obj.target = target
+    obj.origin = obj.star
     obj.launch_year = world.year
     obj.arrive_year = world.year + n["years"]
     obj.speed_c = v
@@ -296,6 +301,12 @@ VERBS = {
 
 
 def perform(world: World, civ: Civ, verb: str, args: dict) -> tuple[bool, str]:
+    ok, result = _perform(world, civ, verb, args)
+    world.action_log.append([civ.id, verb, args or {}, ok])
+    return ok, result
+
+
+def _perform(world: World, civ: Civ, verb: str, args: dict) -> tuple[bool, str]:
     fn = VERBS.get(verb)
     if fn is None:
         return False, f"Unknown verb {verb!r}. Verbs: {', '.join(VERBS)}, end_turn."

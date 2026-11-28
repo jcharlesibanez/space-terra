@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import threading
 import time
@@ -12,7 +11,7 @@ from typing import Any
 from ..sim.actions import perform
 from ..sim.civ import Civ
 from ..sim.world import World
-from .prompts import observation, system_prompt
+from .prompts import SYSTEM_PROMPT, observation
 from .tools import TOOLS
 
 
@@ -28,48 +27,47 @@ def _args(raw: Any) -> dict:
     return {}
 
 
+# news that deserves the main model's full attention
+IMPORTANT_NEWS = ("Structured signal", "arrived and slowed", "struck our world", "Telemetry received",
+                  "artificial radiation detected", "joined us")
+
+
+def is_important(civ: Civ) -> bool:
+    return not civ.turn_history or any(k in item for item in civ.inbox for k in IMPORTANT_NEWS)
+
+
 class LLMAgent:
-    def __init__(self, model: str, host: str | None = None, max_steps: int = 8, think: bool = False,
-                 temperature: float = 0.8, num_ctx: int = 8192, timeout: float = 180.0,
-                 transcript=None):
-        import ollama
-
-        self.client = ollama.AsyncClient(host=host)
-        self.model = model
+    def __init__(self, backend, routine_backend=None, max_steps: int = 8, routine_steps: int = 3, transcript=None):
+        self.main_backend = backend
+        self.routine_backend = routine_backend
+        self.backend = backend
         self.max_steps = max_steps
-        self.think = think
-        self.options = {"temperature": temperature, "num_ctx": num_ctx}
-        self.timeout = timeout
+        self.routine_steps = routine_steps  # routine turns are a quick check-in on the small model
         self.transcript = transcript  # callable(dict) or None
-
-    async def _chat(self, messages: list[dict]):
-        return await asyncio.wait_for(
-            self.client.chat(model=self.model, messages=messages, tools=TOOLS, think=self.think,
-                             options=self.options),
-            timeout=self.timeout)
 
     async def turn(self, world: World, civ: Civ, lock: threading.Lock | None = None) -> dict:
         lock = lock or nullcontext()
         with lock:
-            messages: list[dict] = [{"role": "system", "content": system_prompt(world, civ)},
+            important = is_important(civ)
+            # the system prompt is the same for every civ and every turn, so its computed state is reusable
+            messages: list[dict] = [{"role": "system", "content": SYSTEM_PROMPT},
                                     {"role": "user", "content": observation(world, civ)}]
         actions: list[dict] = []
         thoughts: list[str] = []
         t0 = time.monotonic()
         nudged = False
         error = None
+        backend = self.main_backend if important or self.routine_backend is None else self.routine_backend
+        model = getattr(backend, "model_id", getattr(backend, "model", "?"))
+        session = backend.session()
         try:
-            for _ in range(self.max_steps):
-                resp = await self._chat(messages)
-                msg = resp.message
-                content = (msg.content or "").strip()
+            for _ in range(self.max_steps if backend is self.main_backend else self.routine_steps):
+                content, calls = await backend.chat(messages, TOOLS, session)
+                content = (content or "").strip()
                 if content:
                     thoughts.append(content)
-                calls = list(msg.tool_calls or [])
-                messages.append({"role": "assistant", "content": msg.content or "",
-                                 "tool_calls": [{"function": {"name": c.function.name,
-                                                              "arguments": _args(c.function.arguments)}}
-                                                for c in calls]})
+                calls = [{"name": c["name"], "arguments": _args(c["arguments"])} for c in calls]
+                messages.append({"role": "assistant", "content": content, "tool_calls": calls})
                 if not calls:
                     if nudged:
                         break
@@ -78,20 +76,19 @@ class LLMAgent:
                     continue
                 done = False
                 for c in calls:
-                    name = c.function.name
-                    if name == "end_turn":
+                    if c["name"] == "end_turn":
                         done = True
                         break
-                    args = _args(c.function.arguments)
                     with lock:
-                        ok, result = perform(world, civ, name, args)
-                    actions.append({"verb": name, "args": args, "ok": ok, "result": result})
-                    messages.append({"role": "tool", "tool_name": name, "content": result})
+                        ok, result = perform(world, civ, c["name"], c["arguments"])
+                    actions.append({"verb": c["name"], "args": c["arguments"], "ok": ok, "result": result})
+                    messages.append({"role": "tool", "name": c["name"], "content": result})
                 if done:
                     break
         except Exception as e:  # model offline, timeout, malformed response...
             error = f"{type(e).__name__}: {e}"
-        record = {"year": world.year, "thoughts": thoughts, "actions": actions, "error": error,
+        record = {"year": world.year, "model": str(model).split("/")[-1], "routine": backend is not self.main_backend,
+                  "thoughts": thoughts, "actions": actions, "error": error,
                   "seconds": round(time.monotonic() - t0, 2)}
         if self.transcript:
             self.transcript({"civ": civ.id, "name": civ.name, "messages": messages, **record})

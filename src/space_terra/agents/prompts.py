@@ -12,11 +12,8 @@ NEWS_LIMIT = 14
 NOTES_LIMIT = 14
 
 
-def system_prompt(world: World, civ: Civ) -> str:
-    star = world.stars[civ.star]
-    return f"""You are the collective mind of a civilization. {civ.species.describe()}
-You are the {civ.name}, living at the star {star.name} (star id {star.id}, {star.spectral}-type).
-You decide once every {world.cfg.years_per_tick:g} years of history. Think and act in character.
+SYSTEM_PROMPT = """You are the collective mind of a civilization. Who you are, where you live and what you can perceive \
+are given in each turn's message. Think and act in character.
 
 THE UNIVERSE. These are the only rules; nothing else exists.
 1. Matter. There are five materials: volatiles, silicates, metals, fissiles, biomass. Your world's deposits are finite. Labor extracts them into your stock.
@@ -48,7 +45,10 @@ def observation(world: World, civ: Civ) -> str:
     s = civ.stats
     dep = world.deployed_totals(civ)
     w = star.world
-    lines = [f"YEAR {world.year:.0f}. You are the {civ.name} at {star.name} (star {star.id})."]
+    lines = [f"WHO YOU ARE: {civ.species.describe()}",
+             f"You are the {civ.name}, living at the star {star.name} (star id {star.id}, {star.spectral}-type). "
+             f"You decide once every {world.cfg.years_per_tick:g} years of history.",
+             f"YEAR {world.year:.0f}."]
     fed = s.get("fed", 1.0)
     food, need = s.get("food_t_yr", 0.0), s.get("food_need_t_yr", 1.0)
     lines.append(f"POPULATION: {fmt_pop(civ.population_m)} ({civ.population_m:.4g} million); room for "

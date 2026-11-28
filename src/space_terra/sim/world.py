@@ -27,6 +27,7 @@ class Emission:
     message: str
     kind: str = "signal"  # signal | report
     report_for: int | None = None  # civ id the report is meant for
+    heard_by: list[tuple[int, float, float]] = field(default_factory=list)  # (civ id, year, fidelity)
 
     def radius(self, year: float) -> float:
         return year - self.start_year
@@ -56,6 +57,7 @@ class World:
         self.emissions: list[Emission] = []
         self.past_emissions: list[Emission] = []  # recent, for UI
         self.events: list[Event] = []
+        self.action_log: list[list] = []  # [civ id, verb, args, ok] in the order actions were taken this tick
         self._next_obj = 1
         self._next_civ = 1
         self._next_em = 1
@@ -476,6 +478,7 @@ class World:
                 continue
             fid = P.fidelity(s)
             text = P.garble(em.message, fid, self.rng)
+            em.heard_by.append((civ.id, self.year, fid))
             if em.kind == "report" and em.report_for == civ.id:
                 self.notify(civ, f"Telemetry received (SNR {s:.3g}): {text}")
                 self.log("report", f"The {civ.name} receive a report from their object at {origin.name}.",

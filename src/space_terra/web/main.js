@@ -190,6 +190,7 @@ function clearWorld() {
   }
   starObjs.clear(); flightObjs.clear(); emissionObjs.clear(); bursts.length = 0;
   events = []; eventCount = 0; SNAP = null; selected = null; dispYear = 0;
+  selectedTransit = null; followFlight = null; hoveredFlight = null;
 }
 
 function updateStarStates(snap) {
@@ -207,7 +208,8 @@ function updateStarStates(snap) {
     o.thinking = civs.some((c) => c.thinking);
     if (s.life === 'sapient') {
       o.el.className = 'label sapient' + (selected === s.id ? ' selected' : '');
-      o.el.innerHTML = `${esc(o.def.name)} <b>${civs.map((c) => esc(c.name)).join(' · ')}</b>`;
+      const names = civs.slice(0, 2).map((c) => esc(c.name)).join(' · ') + (civs.length > 2 ? ` +${civs.length - 2}` : '');
+      o.el.innerHTML = `${esc(o.def.name)} <b>${names}</b>`;
     } else if (s.life === 'primitive' || s.life === 'ruins') {
       o.el.className = 'label' + (selected === s.id ? ' selected' : '');
       o.el.textContent = o.def.name + (s.life === 'ruins' ? ' — silent' : '');
@@ -221,38 +223,70 @@ function updateStarStates(snap) {
 /* ------------------------------------------------------------------ flights */
 
 const flightLineMat = new THREE.LineDashedMaterial({ color: RED, transparent: true, opacity: 0.22, dashSize: 0.35, gapSize: 0.35 });
+const flightLineSel = new THREE.LineDashedMaterial({ color: RED, transparent: true, opacity: 0.85, dashSize: 0.35, gapSize: 0.2 });
 const trailMat = new THREE.LineBasicMaterial({ color: 0xffb3aa, transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending });
+const CRAFT_COLOR = { crew: '#ffffff', strike: '#ff2a1f', probe: '#ffc8c0' };
+const craftKind = (f) => (!f.decel ? 'strike' : f.crewed ? 'crew' : 'probe');
 
 function starPos(id) { const p = STATIC.stars[id].pos; return new THREE.Vector3(p[0], p[1], p[2]); }
+
+let selectedTransit = null; // { kind: 'object' | 'signal', id }
+let hoveredFlight = null;
+let followFlight = null;
+const isSel = (kind, id) => selectedTransit?.kind === kind && selectedTransit.id === id;
 
 function syncFlights(snap) {
   const live = new Set();
   for (const f of snap.flights) {
     live.add(f.id);
-    if (flightObjs.has(f.id)) continue;
+    if (flightObjs.has(f.id)) { flightObjs.get(f.id).f = f; continue; }
     const a = starPos(f.from), b = starPos(f.to);
     const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([a, b]), flightLineMat);
     line.computeLineDistances();
-    const dot = sprite(TEX_DOT, f.crewed ? new THREE.Color('#ffffff') : new THREE.Color('#ffc8c0'), 1, f.crewed ? 0.55 : 0.32);
+    const kind = craftKind(f);
+    const size = kind === 'crew' ? 0.55 : 0.34;
+    const dot = sprite(TEX_DOT, new THREE.Color(CRAFT_COLOR[kind]), 1, size);
+    const pick = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, opacity: 0, depthWrite: false }));
+    pick.scale.setScalar(1.2 / size);
+    pick.userData.flightId = f.id;
+    dot.add(pick);
+    const el = document.createElement('div');
+    el.className = 'label craft-label';
+    el.textContent = `${f.name} · ${f.owner_name}`;
+    const label = new CSS2DObject(el);
+    label.visible = false;
+    dot.add(label);
     const trail = new THREE.Line(new THREE.BufferGeometry().setFromPoints([a, a.clone()]), trailMat);
     world.add(line, dot, trail);
-    flightObjs.set(f.id, { f, a, b, line, dot, trail });
+    flightObjs.set(f.id, { f, a, b, line, dot, trail, pick, label, el });
   }
   for (const [id, o] of flightObjs) {
     if (!live.has(id)) {
       world.remove(o.line, o.dot, o.trail);
+      o.el.remove();
       o.line.geometry.dispose(); o.trail.geometry.dispose();
       flightObjs.delete(id);
+      if (followFlight === id) followFlight = null;
     }
   }
 }
 
 function animateFlights() {
+  // hundreds of additive dots, trails and routes wash out the view; fade them as traffic grows
+  const crowd = Math.min(1, 30 / Math.max(1, flightObjs.size));
+  flightLineMat.opacity = 0.22 * Math.max(0.15, crowd);
+  trailMat.opacity = 0.6 * crowd;
   for (const o of flightObjs.values()) {
     const { f, a, b } = o;
     const t = THREE.MathUtils.clamp((dispYear - f.t0) / Math.max(1e-6, f.t1 - f.t0), 0, 1);
     const p = a.clone().lerp(b, t);
     o.dot.position.copy(p);
+    const sel = isSel('object', f.id);
+    o.dot.material.opacity = sel || hoveredFlight === f.id ? 1 : Math.max(0.12, crowd);
+    o.trail.visible = sel || crowd > 0.2;
+    o.line.material = sel ? flightLineSel : flightLineMat;
+    o.label.visible = sel || hoveredFlight === f.id;
+    o.el.classList.toggle('selected', sel);
     const trailLen = Math.min(a.distanceTo(p), 1.6);
     const tail = p.clone().add(a.clone().sub(b).normalize().multiplyScalar(trailLen));
     const arr = o.trail.geometry.attributes.position.array;
@@ -279,7 +313,7 @@ function syncEmissions(snap) {
   const live = new Set();
   for (const e of snap.emissions) {
     live.add(e.id);
-    if (emissionObjs.has(e.id)) continue;
+    if (emissionObjs.has(e.id)) { emissionObjs.get(e.id).e = e; continue; }
     const origin = starPos(e.origin);
     if (e.toward === null || e.toward === undefined) {
       const mesh = new THREE.Mesh(SHELL_GEO, shellMaterial(e.kind === 'report' ? '#ff8a7a' : '#ff2a1f'));
@@ -294,6 +328,10 @@ function syncEmissions(snap) {
       const mat = new THREE.LineBasicMaterial({ color: e.kind === 'report' ? 0xff9a8a : 0xff3a2a, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending });
       const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([origin, origin.clone()]), mat);
       const head = sprite(TEX_DOT, e.kind === 'report' ? new THREE.Color('#ff9a8a') : RED, 1, 0.35);
+      const pick = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, opacity: 0, depthWrite: false }));
+      pick.scale.setScalar(1.2 / 0.35);
+      pick.userData.emissionId = e.id;
+      head.add(pick);
       world.add(line, head);
       emissionObjs.set(e.id, { e, line, head, origin, dir, len });
     }
@@ -313,6 +351,10 @@ function removeEmission(id, o) {
 
 function animateEmissions() {
   const maxR = STATIC ? STATIC.radius * 2 + 2 : 40;
+  // additive shells pile up; dim each one as more are in flight so the view never washes out
+  let shells = 0;
+  for (const o of emissionObjs.values()) if (o.mesh && dispYear > o.e.t0) shells++;
+  const crowd = Math.min(1, 6 / Math.max(1, shells));
   for (const [id, o] of emissionObjs) {
     const r = dispYear - o.e.t0;
     if (o.mesh) {
@@ -320,13 +362,17 @@ function animateEmissions() {
       o.mesh.visible = true;
       o.mesh.scale.setScalar(Math.max(0.01, r));
       const fade = Math.max(0, 1 - r / maxR);
-      o.mesh.material.uniforms.uOpacity.value = 0.85 * fade * fade;
+      // a selected broadcast stays clearly visible until it leaves the region
+      o.mesh.material.uniforms.uOpacity.value = isSel('signal', id) ? Math.max(0.6, 0.95 * fade) : 0.85 * fade * fade * crowd;
       if (r > maxR) removeEmission(id, o);
     } else {
       const head = Math.min(r, o.len);
       const tail = Math.max(0, Math.min(r - Math.max(o.e.dur, 0.6), o.len));
       if (r <= 0 || tail >= o.len) { o.line.visible = o.head.visible = false; if (tail >= o.len) removeEmission(id, o); continue; }
       o.line.visible = o.head.visible = true;
+      const sel = isSel('signal', id);
+      o.line.material.opacity = sel ? 1 : 0.9;
+      o.head.scale.setScalar(sel ? 0.7 : 0.35);
       const a = o.origin.clone().addScaledVector(o.dir, tail), b = o.origin.clone().addScaledVector(o.dir, head);
       o.line.geometry.attributes.position.array.set([a.x, a.y, a.z, b.x, b.y, b.z]);
       o.line.geometry.attributes.position.needsUpdate = true;
@@ -338,9 +384,10 @@ function animateEmissions() {
 /* ------------------------------------------------------------------ bursts (arrivals, impacts, awakenings) */
 
 const BURST_KINDS = { arrival: '#ffc8c0', impact: '#ffffff', settlement: '#ff2a1f', sapience: '#ff2a1f', contact: '#ff2a1f', extinction: '#8a6560', panspermia: '#ff8a7a', technosignature: '#ff2a1f' };
+const MAX_BURSTS = 24;
 function burst(starId, color) {
   const o = starObjs.get(starId);
-  if (!o) return;
+  if (!o || bursts.length >= MAX_BURSTS) return;
   const s = sprite(TEX_RING, new THREE.Color(color), 1, 0.2);
   s.position.copy(o.g.position);
   world.add(s);
@@ -399,7 +446,9 @@ function animate() {
   animateFlights();
   animateEmissions();
   animateBursts(dt);
-  if (focusTarget) {
+  if (followFlight !== null && flightObjs.has(followFlight)) {
+    controls.target.lerp(flightObjs.get(followFlight).dot.position, 1 - Math.exp(-dt * 4));
+  } else if (focusTarget) {
     controls.target.lerp(focusTarget, 1 - Math.exp(-dt * 4));
     if (controls.target.distanceTo(focusTarget) < 0.01) focusTarget = null;
   }
@@ -419,26 +468,41 @@ animate();
 const ray = new THREE.Raycaster();
 const ndc = new THREE.Vector2();
 let downAt = null;
-function pickStar(ev) {
+function shownInWorld(obj) {
+  for (let o = obj; o; o = o.parent) if (!o.visible) return false;
+  return true;
+}
+function pickAny(ev) {
   if (!STATIC) return null;
   ndc.set((ev.clientX / window.innerWidth) * 2 - 1, -(ev.clientY / window.innerHeight) * 2 + 1);
   ray.setFromCamera(ndc, camera);
-  const hits = ray.intersectObjects([...starObjs.values()].map((o) => o.pick), false);
-  return hits.length ? hits[0].object.userData.starId : null;
+  const targets = [...starObjs.values()].map((o) => o.pick);
+  for (const o of flightObjs.values()) targets.push(o.pick);
+  for (const o of emissionObjs.values()) if (o.head) targets.push(o.head.children[0]);
+  const hit = ray.intersectObjects(targets, false).find((h) => shownInWorld(h.object));
+  if (!hit) return null;
+  const u = hit.object.userData;
+  if (u.flightId !== undefined) return { kind: 'object', id: u.flightId };
+  if (u.emissionId !== undefined) return { kind: 'signal', id: u.emissionId };
+  return { kind: 'star', id: u.starId };
 }
 renderer.domElement.addEventListener('pointerdown', (e) => { downAt = [e.clientX, e.clientY]; controls.autoRotate = false; $('b-rotate').classList.remove('on'); });
 renderer.domElement.addEventListener('pointermove', (e) => {
-  const id = pickStar(e);
-  if (id !== hovered) {
-    hovered = id;
-    renderer.domElement.style.cursor = id === null ? 'default' : 'pointer';
+  const p = pickAny(e);
+  const star = p?.kind === 'star' ? p.id : null;
+  hoveredFlight = p?.kind === 'object' ? p.id : null;
+  renderer.domElement.style.cursor = p ? 'pointer' : 'default';
+  if (star !== hovered) {
+    hovered = star;
     if (SNAP) updateStarStates(SNAP);
   }
 });
 renderer.domElement.addEventListener('pointerup', (e) => {
   if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 4) return;
-  const id = pickStar(e);
-  if (id !== null) select(id); else closeDetail();
+  const p = pickAny(e);
+  if (!p) closeDetail();
+  else if (p.kind === 'star') select(p.id);
+  else selectTransit(p.kind, p.id);
 });
 
 /* ------------------------------------------------------------------ HUD */
@@ -446,6 +510,13 @@ renderer.domElement.addEventListener('pointerup', (e) => {
 function renderPhase(s) {
   const el = $('phase');
   if (s.error) { el.innerHTML = `<span class="pulse">■</span> halted — see error`; return; }
+  if (s.replay) {
+    const r = s.replay;
+    const where = r.ended ? 'end of recording' : `turn ${Math.min(s.tick, r.total)} of ${r.total}`;
+    el.innerHTML = `<span style="color:var(--red)">REPLAY</span> <span style="color:var(--ink-3)">· ${where}${s.paused && !r.ended ? ' · paused' : ''}`
+      + (r.diverged ? ` · <span style="color:var(--red)">${r.diverged} actions played out differently (rules changed since recording)</span>` : '') + '</span>';
+    return;
+  }
   if (s.paused && s.phase === 'idle') { el.textContent = 'PAUSED'; return; }
   if (s.phase === 'thinking') {
     const names = s.thinking.map((id) => civById.get(id)?.name).filter(Boolean);
@@ -472,34 +543,111 @@ function renderLog() {
     `<li class="k-${e.kind} ${e.major ? 'major' : ''}" data-star="${e.stars.at(-1) ?? ''}"><span class="y">${fmtYear(e.year)}</span><span>${esc(e.text)}</span></li>`).join('');
 }
 $('log-all').addEventListener('change', renderLog);
+
+/* ------------------------------------------------------------------ in space: signals and objects in transit */
+
+let tab = 'record';
+function setTab(t) {
+  tab = t;
+  for (const [id, name] of [['tab-record', 'record'], ['tab-space', 'space']]) {
+    $(id).classList.toggle('on', t === name);
+    $(id).setAttribute('aria-selected', String(t === name));
+  }
+  $('log-items').classList.toggle('hidden', t !== 'record');
+  $('log-all-wrap').classList.toggle('hidden', t !== 'record');
+  $('space-items').classList.toggle('hidden', t !== 'space');
+  if (SNAP) renderSpace(SNAP);
+}
+$('tab-record').addEventListener('click', () => setTab('record'));
+$('tab-space').addEventListener('click', () => setTab('space'));
+
+const starName = (id) => STATIC?.stars[id]?.name ?? `star ${id}`;
+const fmtW = (w) => { const u = ['W', 'kW', 'MW', 'GW', 'TW', 'PW', 'EW']; let i = 0; while (w >= 1000 && i < u.length - 1) { w /= 1000; i++; } return `${w.toPrecision(3)} ${u[i]}`; };
+
+function renderSpace(snap) {
+  const year = snap.year;
+  const sigs = snap.emissions.filter((e) => year - e.t0 >= 0);
+  $('space-count').textContent = String(snap.flights.length + sigs.length);
+  if (tab !== 'space') return;
+  const rows = [];
+  for (const f of snap.flights) {
+    const kind = craftKind(f);
+    rows.push({ t: f.t0, html: `<li class="${isSel('object', f.id) ? 'sel' : ''}" data-kind="object" data-id="${f.id}">
+      <i class="glyph craft ${kind === 'probe' ? '' : kind}"></i>
+      <span><b>${esc(f.name)}</b> <span class="dim">${esc(f.owner_name)}</span>${f.inscribed ? ' <span class="dim">· inscribed</span>' : ''}<br>
+      <span class="dim">${esc(starName(f.from))} → ${esc(starName(f.to))} · ${f.speed.toPrecision(2)}c · ${kind === 'strike' ? 'impact' : 'arrives'} ${fmtYear(f.t1)}</span></span></li>` });
+  }
+  for (const e of sigs) {
+    const where = e.toward === null || e.toward === undefined ? 'broadcast' : `beam → ${esc(starName(e.toward))}`;
+    rows.push({ t: e.t0, html: `<li class="${isSel('signal', e.id) ? 'sel' : ''}" data-kind="signal" data-id="${e.id}">
+      <i class="glyph shell ${e.kind === 'report' ? 'report' : ''}"></i>
+      <span><b>${e.kind === 'report' ? 'report' : 'signal'}</b> <span class="dim">${esc(e.sender)} · ${esc(starName(e.origin))} · ${where} · ${fmtW(e.power)}</span><br>
+      <span class="msg">${esc(e.preview) || '<span class="dim">(no message)</span>'}</span></span></li>` });
+  }
+  rows.sort((a, b) => b.t - a.t);
+  const shown = rows.slice(0, 150);
+  $('space-items').innerHTML = shown.length ? shown.map((r) => r.html).join('') + (rows.length > shown.length ? `<li class="empty">${rows.length - shown.length} older items not shown</li>` : '') : `<li class="empty">Nothing in transit yet. Signals and launched objects appear here.</li>`;
+}
+$('space-items').addEventListener('click', (e) => {
+  const li = e.target.closest('li[data-kind]');
+  if (li) selectTransit(li.dataset.kind, +li.dataset.id);
+});
 $('log-items').addEventListener('click', (e) => { const li = e.target.closest('li'); if (li && li.dataset.star !== '') select(+li.dataset.star); });
 
 /* ------------------------------------------------------------------ detail panel */
 
 async function select(id) {
   selected = id;
+  selectedTransit = null; followFlight = null;
   focusTarget = starObjs.get(id)?.g.position.clone() ?? null;
   if (SNAP) updateStarStates(SNAP);
   $('detail').classList.remove('hidden');
   await refreshDetail();
 }
+async function selectTransit(kind, id) {
+  selected = null;
+  selectedTransit = { kind, id };
+  followFlight = kind === 'object' ? id : null;
+  if (kind === 'signal') {
+    const em = SNAP?.emissions.find((e) => e.id === id);
+    if (em) focusTarget = starPos(em.origin);
+  }
+  if (SNAP) { updateStarStates(SNAP); renderSpace(SNAP); }
+  $('detail').classList.remove('hidden');
+  $('detail').scrollTop = 0;
+  await refreshDetail();
+}
 function closeDetail() {
   selected = null;
+  selectedTransit = null; followFlight = null;
   $('detail').classList.add('hidden');
-  if (SNAP) updateStarStates(SNAP);
+  if (SNAP) { updateStarStates(SNAP); renderSpace(SNAP); }
 }
 $('detail-close').addEventListener('click', closeDetail);
+$('detail-body').addEventListener('click', (e) => {
+  const a = e.target.closest('[data-goto-star]');
+  if (a) select(+a.dataset.gotoStar);
+});
 
 let detailOpenState = {};
 async function refreshDetail() {
-  if (selected === null) return;
-  const d = await api().star(selected);
-  if (!d || d.id !== selected) return;
+  if (selected === null && !selectedTransit) return;
+  let d, html;
+  if (selectedTransit) {
+    const want = selectedTransit;
+    d = await (want.kind === 'object' ? api().flight(want.id) : api().emission(want.id));
+    if (selectedTransit !== want) return;
+    html = d ? (d.kind === 'object' ? renderObject(d) : renderSignal(d)) : `<h2>Gone</h2><div class="sub">It is no longer in space.</div>`;
+  } else {
+    d = await api().star(selected);
+    if (!d || d.id !== selected) return;
+    html = renderStar(d);
+  }
   // keep <details> open/closed across refreshes
   document.querySelectorAll('#detail-body details[data-k]').forEach((el) => { detailOpenState[el.dataset.k] = el.open; });
   const body = $('detail-body');
   const scroll = $('detail').scrollTop;
-  body.innerHTML = renderStar(d);
+  body.innerHTML = html;
   document.querySelectorAll('#detail-body details[data-k]').forEach((el) => { if (detailOpenState[el.dataset.k] !== undefined) el.open = detailOpenState[el.dataset.k]; });
   $('detail').scrollTop = scroll;
 }
@@ -516,6 +664,36 @@ function renderStar(d) {
   return h;
 }
 
+const starLink = (name, id) => (id === null || id === undefined ? esc(name) : `<a class="goto" data-goto-star="${id}">${esc(name)}</a>`);
+
+function renderObject(d) {
+  const pct = (d.progress * 100).toFixed(d.progress < 0.01 ? 2 : 1);
+  let h = `<h2>${esc(d.name)}</h2>
+    <div class="sub">object #${d.id} of the ${esc(d.owner)} · ${esc(d.status === 'inflight' ? 'in flight' : d.status)}</div>
+    <h4>Voyage</h4>
+    <div class="route">${starLink(d.from, d.owner_star)} <span>→</span> ${starLink(d.to, d.to_id)} <small>${d.distance_ly} ly</small></div>
+    <div class="bar"><i style="width:${Math.min(100, d.progress * 100)}%"></i></div>
+    <div class="sub">${pct}% · launched ${fmtYear(d.launched)} · ${d.status === 'inflight' ? `arrives ~${fmtYear(d.arrives)}` : d.status === 'destroyed' ? `struck ~${fmtYear(d.arrives)}` : `arrived ~${fmtYear(d.arrives)}`}</div>
+    <h4>Vessel</h4>${kv(d.facts)}`;
+  if (Object.keys(d.composition).length) h += `<h4>Carrying</h4>${kv(d.composition)}`;
+  if (d.inscription) h += `<h4>Inscription</h4><div class="thought">${esc(d.inscription)}</div>`;
+  return h;
+}
+
+function renderSignal(d) {
+  const place = (r) => `<li>${starLink(r.star, r.id)} <span class="dim">${r.ly} ly · ${fmtYear(r.year)}</span></li>`;
+  let h = `<h2>${d.type === 'report' ? 'Probe report' : 'Signal'}</h2>
+    <div class="sub">${d.type === 'report' ? 'telemetry for' : 'sent by'} the ${esc(d.sender)} from ${starLink(d.origin, d.origin_id)}</div>
+    <h4>Transmission</h4>${kv(d.facts)}
+    <h4>Message</h4><div class="thought">${esc(d.message) || '<span class="dim">(no message)</span>'}</div>`;
+  h += `<h4>Decoded by</h4>` + (d.heard_by.length
+    ? `<ul class="mem">${d.heard_by.map((x) => `<li>${esc(x.civ)} <span class="dim">${fmtYear(x.year)} · ${Math.round(x.fidelity * 100)}% legible</span></li>`).join('')}</ul>`
+    : `<div class="sub">no one yet</div>`);
+  if (d.reached.length) h += `<h4>Has reached (${d.reached.length})</h4><ul class="mem">${d.reached.map(place).join('')}</ul>`;
+  if (d.pending.length) h += `<h4>Still travelling to</h4><ul class="mem">${d.pending.map(place).join('')}</ul>`;
+  return h;
+}
+
 function renderCiv(c) {
   const lt = c.last_turn || {};
   const thoughts = (lt.thoughts || []).filter((t) => t && t !== '(scripted policy)');
@@ -525,7 +703,7 @@ function renderCiv(c) {
   let h = `<h3>${esc(c.name)} <small>${c.alive ? esc(c.population) : `extinct ${fmtYear(c.death)}`}</small></h3>
     <p class="species">${esc(c.species)}${c.parent ? ` Settlers from the ${esc(c.parent)}.` : ''}</p>`;
   if (lt.year !== undefined) {
-    h += `<h4>Year ${fmtYear(lt.year)} — their deliberation</h4>`;
+    h += `<h4>Year ${fmtYear(lt.year)} — their deliberation${lt.model ? ` <span class="dim">· ${esc(lt.model)}${lt.routine ? ' (routine)' : ''}</span>` : ''}</h4>`;
     h += thoughts.length ? thoughts.slice(0, 4).map((t) => `<div class="thought">${esc(t)}</div>`).join('') : `<div class="sub">${lt.error ? esc(lt.error) : 'no words'}</div>`;
     if (acts.length) h += `<ul class="acts">${acts.map((a) => `<li class="${a.ok ? '' : 'fail'}"><b>${esc(a.verb)}</b> ${a.ok ? '' : '✗ '}${esc(a.result.slice(0, 220))}</li>`).join('')}</ul>`;
   }
@@ -556,7 +734,7 @@ async function poll() {
     if (fresh.length) {
       events.push(...fresh);
       if (events.length > 2000) events = events.slice(-1500);
-      for (const e of fresh) if (BURST_KINDS[e.kind] && e.stars.length) burst(e.stars.at(-1), BURST_KINDS[e.kind]);
+      for (const e of fresh.slice(-40)) if (e.major && BURST_KINDS[e.kind] && e.stars.length) burst(e.stars.at(-1), BURST_KINDS[e.kind]);
       renderLog();
     }
     const newTick = !SNAP || s.tick !== SNAP.tick;
@@ -565,14 +743,16 @@ async function poll() {
     updateStarStates(s);
     syncFlights(s);
     syncEmissions(s);
+    renderSpace(s);
     renderPhase(s);
+    if (s.mem_pct != null) { $('mem').textContent = `${Math.round(s.mem_pct)}%`; $('mem').classList.toggle('hot', s.mem_pct >= 85); }
     renderCivList(s);
     $('b-play').textContent = s.paused ? '▶' : '❚❚';
     $('b-play').classList.toggle('on', s.paused);
     if (document.activeElement !== $('b-years')) $('b-years').value = s.years_per_tick;
     const err = $('error');
     if (s.error) { err.textContent = s.error; err.classList.remove('hidden'); } else err.classList.add('hidden');
-    if (selected !== null && (newTick || performance.now() - lastDetail > 2500)) { lastDetail = performance.now(); refreshDetail(); }
+    if ((selected !== null || selectedTransit) && (newTick || performance.now() - lastDetail > 2500)) { lastDetail = performance.now(); refreshDetail(); }
   } catch (e) {
     report(e?.stack || e);
   } finally {
@@ -588,7 +768,31 @@ function mixText() {
 }
 ['f-sapient', 'f-primitive', 'f-none'].forEach((id) => $(id).addEventListener('input', mixText));
 $('f-stars').addEventListener('input', () => { $('o-stars').textContent = $('f-stars').value; });
-$('f-agent').addEventListener('change', () => { $('f-model').disabled = $('f-agent').value !== 'llm'; });
+let DEFAULTS = null;
+function fillModels() {
+  const engine = $('f-agent').value;
+  const note = $('setup-note');
+  $('f-model').disabled = engine === 'mock';
+  note.classList.remove('warn');
+  if (!DEFAULTS) return;
+  let models = [], current = '';
+  if (engine === 'mlx') {
+    models = DEFAULTS.mlx_models.length ? DEFAULTS.mlx_models : [DEFAULTS.mlx_model];
+    current = DEFAULTS.mlx_model;
+    note.textContent = DEFAULTS.mlx_models.includes(DEFAULTS.mlx_model)
+      ? 'Runs inside this app on Apple silicon. Each civilization is one mind.'
+      : 'The model downloads from Hugging Face on first use (~3 GB).';
+  } else if (engine === 'ollama') {
+    models = DEFAULTS.models.length ? DEFAULTS.models : [DEFAULTS.model];
+    current = DEFAULTS.model;
+    if (!DEFAULTS.models.length) { note.textContent = 'Ollama is not reachable. Start it, or choose MLX or scripted minds.'; note.classList.add('warn'); }
+    else note.textContent = `${DEFAULTS.models.length} Ollama model${DEFAULTS.models.length > 1 ? 's' : ''} found. Each civilization is one mind.`;
+  } else {
+    note.textContent = 'Scripted minds follow a fixed policy. No model runs.';
+  }
+  $('f-model').innerHTML = models.map((m) => `<option ${m === current ? 'selected' : ''}>${esc(m)}</option>`).join('');
+}
+$('f-agent').addEventListener('change', fillModels);
 
 async function initSetup() {
   const d = await api().defaults();
@@ -596,16 +800,17 @@ async function initSetup() {
   $('f-years').value = d.years_per_tick;
   $('f-conc').value = d.concurrency;
   $('f-every').value = d.decide_every;
-  $('f-agent').value = d.agent;
+  DEFAULTS = d;
+  const runs = d.runs || [];
+  $('replay-pick').classList.toggle('hidden', !runs.length);
+  $('f-run').innerHTML = runs.map((r) => `<option value="${esc(r.dir)}">${esc(r.name)} · ${r.stars} stars · ${r.ticks} turns · ${r.years.toLocaleString('en-US')} yrs${r.agent === 'mock' ? ' · scripted' : ''}</option>`).join('');
+  $('f-agent').value = d.agent === 'mock' ? 'mock' : d.backend;
   if (d.seed !== null) $('f-seed').value = d.seed;
-  const models = d.models.length ? d.models : [d.model];
-  $('f-model').innerHTML = models.map((m) => `<option ${m === d.model ? 'selected' : ''}>${esc(m)}</option>`).join('');
-  const note = $('setup-note');
-  if (!d.models.length) { note.textContent = 'Ollama is not reachable. Start it (ollama serve) or choose scripted minds.'; note.classList.add('warn'); }
-  else { note.textContent = `${d.models.length} local model${d.models.length > 1 ? 's' : ''} found. Each civilization is one mind.`; note.classList.remove('warn'); }
+  fillModels();
   mixText();
   frameEvery = d.frame_every || 0;
-  if (d.autostart) { d.autostart = false; $('begin').click(); }
+  if (d.replay) startReplay(d.replay);
+  else if (d.autostart) { d.autostart = false; $('begin').click(); }
 }
 
 $('begin').addEventListener('click', async () => {
@@ -616,22 +821,39 @@ $('begin').addEventListener('click', async () => {
       mix: { sapient: +$('f-sapient').value, primitive: +$('f-primitive').value, none: +$('f-none').value },
       years_per_tick: +$('f-years').value || 10,
       seed: $('f-seed').value.trim() === '' ? null : +$('f-seed').value,
-      agent: $('f-agent').value,
-      model: $('f-model').value,
+      agent: $('f-agent').value === 'mock' ? 'mock' : 'llm',
+      ...($('f-agent').value === 'mlx' ? { backend: 'mlx', mlx_model: $('f-model').value } : {}),
+      ...($('f-agent').value === 'ollama' ? { backend: 'ollama', model: $('f-model').value } : {}),
       concurrency: +$('f-conc').value || 1,
       decide_every: +$('f-every').value || 1,
     };
-    const st = await api().start(cfg);
-    buildWorld(st);
-    $('setup').classList.add('hidden');
-    $('hud').classList.remove('hidden');
-    renderLog();
-    polling = setInterval(poll, 450);
-    poll();
+    enterWorld(await api().start(cfg), false);
   } finally {
     $('begin').disabled = false;
   }
 });
+
+function enterWorld(st, replay) {
+  buildWorld(st);
+  $('years-wrap').classList.toggle('hidden', replay);
+  $('speed-wrap').classList.toggle('hidden', !replay);
+  $('setup').classList.add('hidden');
+  $('hud').classList.remove('hidden');
+  renderLog();
+  polling = setInterval(poll, 450);
+  poll();
+}
+async function startReplay(dir) {
+  $('b-replay').disabled = true;
+  try {
+    enterWorld(await api().start_replay(dir), true);
+    api().set_replay_speed(+$('b-speed').value);
+  } finally {
+    $('b-replay').disabled = false;
+  }
+}
+$('b-replay').addEventListener('click', () => { if ($('f-run').value) startReplay($('f-run').value); });
+$('b-speed').addEventListener('change', () => api().set_replay_speed(+$('b-speed').value));
 
 /* ------------------------------------------------------------------ controls */
 

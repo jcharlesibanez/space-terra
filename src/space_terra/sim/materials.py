@@ -24,6 +24,7 @@ class SimObject:
     inscription: str = ""
     # flight
     target: int | None = None
+    origin: int | None = None  # star it was launched from
     launch_year: float | None = None
     arrive_year: float | None = None
     speed_c: float = 0.0

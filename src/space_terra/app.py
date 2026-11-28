@@ -6,7 +6,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from . import snapshot
-from .engine import RunConfig, Simulation
+from .engine import RunConfig, Simulation, list_runs, load_replay
 
 WEB = Path(__file__).parent / "web"
 
@@ -14,16 +14,22 @@ WEB = Path(__file__).parent / "web"
 class Api:
     """Everything here is callable from JavaScript as window.pywebview.api.<name>()."""
 
-    def __init__(self, defaults: RunConfig, autostart: bool = False):
+    def __init__(self, defaults: RunConfig, autostart: bool = False, replay: str | None = None):
         self._defaults = defaults
         self._autostart = autostart
+        self._replay = replay
         self._sim: Simulation | None = None
 
     # --- setup ---------------------------------------------------------------------
     def defaults(self) -> dict:
         d = asdict(self._defaults)
         d["models"] = self._models()
+        from .agents.backends import cached_mlx_models
+
+        d["mlx_models"] = cached_mlx_models()
         d["autostart"], self._autostart = self._autostart, False
+        d["replay"], self._replay = self._replay, None
+        d["runs"] = list_runs(self._defaults.runs_dir)
         import os
 
         d["frame_every"] = 5000 if os.environ.get("SPACE_TERRA_FRAME") else 0
@@ -53,6 +59,22 @@ class Api:
         data["run_dir"] = str(self._sim.log.dir) if self._sim.log else None
         return data
 
+    def start_replay(self, run_dir: str) -> dict:
+        if self._sim:
+            self._sim.stop()
+        cfg, ticks = load_replay(run_dir)
+        self._sim = Simulation(cfg, persist=False, replay=ticks)
+        self._sim.start(paused=False)
+        with self._sim.lock:
+            data = snapshot.static(self._sim.world)
+        data["seed"] = cfg.seed
+        data["run_dir"] = run_dir
+        return data
+
+    def set_replay_speed(self, ticks_per_second: float) -> None:
+        if self._sim:
+            self._sim.replay_speed = max(0.25, min(1000.0, float(ticks_per_second)))
+
     def stop(self) -> None:
         if self._sim:
             self._sim.stop()
@@ -70,6 +92,18 @@ class Api:
             return None
         with self._sim.lock:
             return snapshot.star_detail(self._sim.world, int(sid))
+
+    def flight(self, oid: int) -> dict | None:
+        if not self._sim:
+            return None
+        with self._sim.lock:
+            return snapshot.flight_detail(self._sim.world, int(oid))
+
+    def emission(self, eid: int) -> dict | None:
+        if not self._sim:
+            return None
+        with self._sim.lock:
+            return snapshot.emission_detail(self._sim.world, int(eid))
 
     def save_frame(self, data_url: str, hud_text: str = "") -> None:
         """Debug aid: write the current WebGL frame (and HUD text) to $SPACE_TERRA_FRAME."""
@@ -103,10 +137,10 @@ class Api:
             self._sim.set_years_per_tick(years)
 
 
-def run_app(defaults: RunConfig, autostart: bool = False) -> None:
+def run_app(defaults: RunConfig, autostart: bool = False, replay: str | None = None) -> None:
     import webview
 
-    api = Api(defaults, autostart)
+    api = Api(defaults, autostart, replay)
     window = webview.create_window("space-terra", str(WEB / "index.html"), js_api=api, width=1440, height=900,
                                    min_size=(960, 600), background_color="#000000")
     try:

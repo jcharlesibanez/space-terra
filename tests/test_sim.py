@@ -87,3 +87,38 @@ def test_settlers_join_their_own_kind():
     w._arrive(second)
     assert [c for c in w.civs_at(b.star) if c.species is a.species] == colony
     assert colony[0].population_m > before
+
+
+def test_tool_call_parser_is_lenient():
+    from space_terra.agents.backends import parse_tool_call
+    from space_terra.agents.tools import TOOLS
+
+    xml = "<function=launch>\n<parameter=object_id>\n3\n</parameter>\n<parameter=speed_c>\n0.01\n<parameter=decelerate>\ntrue\n</function>"
+    assert parse_tool_call(xml, TOOLS) == {"name": "launch", "arguments": {"object_id": 3, "speed_c": 0.01, "decelerate": True}}
+    assert parse_tool_call('{"name": "note", "arguments": {"text": "hi"}}', TOOLS) == {"name": "note", "arguments": {"text": "hi"}}
+    assert parse_tool_call("<function=note>\n<parameter=text>\nwe <3 stars\n</parameter>\n</function>", TOOLS)["arguments"] == {"text": "we <3 stars"}
+
+
+def test_replay_reproduces_the_run(tmp_path):
+    from space_terra.engine import list_runs, load_replay
+
+    live = Simulation(RunConfig(n_stars=20, seed=4, agent="mock", runs_dir=str(tmp_path)))
+    asyncio.run(_ticks(live, 150))
+    original = [(e.tick, e.kind, e.text) for e in live.world.events]
+
+    runs = list_runs(tmp_path)
+    assert len(runs) == 1 and runs[0]["ticks"] == 150
+    cfg, ticks = load_replay(runs[0]["dir"])
+    replay = Simulation(cfg, persist=False, replay=ticks)
+    replay.replay_speed = 1e9
+    asyncio.run(_ticks(replay, 150))
+    assert replay.divergences == 0
+    assert [(e.tick, e.kind, e.text) for e in replay.world.events] == original
+
+
+def test_parser_recovers_value_without_parameter_tag():
+    from space_terra.agents.backends import parse_tool_call
+    from space_terra.agents.tools import TOOLS
+
+    body = "\n<function=note>\nYear 0: we looked up.\n</parameter>\n</function>\n"
+    assert parse_tool_call(body, TOOLS) == {"name": "note", "arguments": {"text": "Year 0: we looked up."}}
