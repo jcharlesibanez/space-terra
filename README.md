@@ -69,3 +69,9 @@ few turns as its prompt cache accumulated. Turn speed is similar on both (â‰ˆ7â€
 ```sh
 uv run pytest
 ```
+
+## License
+
+Copyright (C) 2026 Jonathan Ibanez
+
+Licensed under the GNU Affero General Public License v3.0 or later. See [LICENSE](LICENSE).
