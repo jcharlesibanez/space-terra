@@ -122,3 +122,14 @@ def test_parser_recovers_value_without_parameter_tag():
 
     body = "\n<function=note>\nYear 0: we looked up.\n</parameter>\n</function>\n"
     assert parse_tool_call(body, TOOLS) == {"name": "note", "arguments": {"text": "Year 0: we looked up."}}
+
+
+def test_plain_summary_and_record():
+    from space_terra.agents.summary import plain_summary, recent_record
+
+    sim = Simulation(RunConfig(n_stars=15, seed=2, agent="mock"), persist=False)
+    asyncio.run(_ticks(sim, 30))
+    civ = sim.world.living_civs()[0]
+    text = plain_summary(sim.world, civ)
+    assert civ.name in text and "turns" in text
+    assert f"Civilization: the {civ.name}" in recent_record(sim.world, civ)

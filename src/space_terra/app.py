@@ -71,6 +71,31 @@ class Api:
         data["run_dir"] = run_dir
         return data
 
+    def summarize(self, cid: int) -> dict | None:
+        """A few sentences on what a civilization has been doing lately, written by the model when there is one."""
+        from .agents import summary
+        from .engine import make_backend
+
+        sim = self._sim
+        if not sim:
+            return None
+        with sim.lock:
+            civ = sim.world.civs.get(int(cid))
+            if civ is None:
+                return None
+            year = sim.world.year
+            record = summary.recent_record(sim.world, civ)
+            plain = summary.plain_summary(sim.world, civ)
+        cfg = sim.cfg
+        if cfg.agent != "llm" or not civ.turn_history:
+            return {"text": plain, "year": year, "source": "records"}
+        try:
+            # the main model: it waits at most for the call in progress, and keeps the facts straighter than the 2B
+            text = summary.summarize(record, make_backend(cfg))
+            return {"text": text or plain, "year": year, "source": "model" if text else "records"}
+        except Exception as e:  # model unavailable: fall back to the plain account
+            return {"text": plain, "year": year, "source": "records", "error": f"{type(e).__name__}: {e}"}
+
     def set_replay_speed(self, ticks_per_second: float) -> None:
         if self._sim:
             self._sim.replay_speed = max(0.25, min(1000.0, float(ticks_per_second)))

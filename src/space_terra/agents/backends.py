@@ -25,6 +25,7 @@ class OllamaBackend:
         import ollama
 
         self.client = ollama.AsyncClient(host=host)
+        self.host = host
         self.model = model
         self.think = think
         self.options = {"temperature": temperature, "num_ctx": num_ctx}
@@ -50,6 +51,14 @@ class OllamaBackend:
         msg = resp.message
         calls = [{"name": c.function.name, "arguments": c.function.arguments} for c in (msg.tool_calls or [])]
         return msg.content or "", calls
+
+    def complete(self, messages: list[dict], max_tokens: int = 300) -> str:
+        """One blocking, tool-free reply (used for summaries outside the sim loop)."""
+        import ollama
+
+        resp = ollama.Client(host=self.host).chat(model=self.model, messages=messages, think=False,
+                                                  options={**self.options, "num_predict": max_tokens})
+        return (resp.message.content or "").strip()
 
 
 class _Session:
@@ -186,7 +195,11 @@ class MLXBackend:
         self._prefix = snap
         return snap
 
-    def _chat(self, messages, tools, session: _Session):
+    def complete(self, messages: list[dict], max_tokens: int = 300) -> str:
+        """One blocking, tool-free reply (used for summaries). Doesn't touch the game's cached prompt state."""
+        return self._pool.submit(self._chat, messages, [], _Session(), False, max_tokens).result()[0]
+
+    def _chat(self, messages, tools, session: _Session, shared: bool = True, max_tokens: int | None = None):
         import mlx.core as mx
         from mlx_lm.generate import generate_step
 
@@ -195,7 +208,11 @@ class MLXBackend:
             raise RuntimeError(f"MLX model {self.model_id!r} failed to load")
         tokens = self._template(messages, tools, gen=True)
         head = tuple(tokens[:-1])
-        if session.cache is not None and head[:len(session.tokens)] == session.tokens:
+        if not shared:
+            from mlx_lm.models.cache import make_prompt_cache
+
+            start, cache = 0, make_prompt_cache(self.model)
+        elif session.cache is not None and head[:len(session.tokens)] == session.tokens:
             start, cache = len(session.tokens), session.cache  # continue this turn's own state
         else:
             prefix = self._shared_prefix(messages, tools, tokens)
@@ -206,7 +223,7 @@ class MLXBackend:
         out: list[int] = []
         eos = set(self.tok.eos_token_ids)
         for tok, _ in generate_step(mx.array(tokens[-1:]), self.model, prompt_cache=cache, sampler=self.sampler,
-                                    logits_processors=[self.penalty()], max_tokens=self.max_tokens):
+                                    logits_processors=[self.penalty()], max_tokens=max_tokens or self.max_tokens):
             t = int(tok)
             if t in eos:
                 break

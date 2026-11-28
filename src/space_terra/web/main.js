@@ -190,6 +190,7 @@ function clearWorld() {
   }
   starObjs.clear(); flightObjs.clear(); emissionObjs.clear(); bursts.length = 0;
   events = []; eventCount = 0; SNAP = null; selected = null; dispYear = 0;
+  summaries.clear(); feedTop = null; $('feed').innerHTML = '';
   selectedTransit = null; followFlight = null; hoveredFlight = null;
 }
 
@@ -536,6 +537,17 @@ function renderCivList(s) {
 }
 $('civlist').addEventListener('click', (e) => { const r = e.target.closest('.civ-row'); if (r) select(+r.dataset.star); });
 
+let feedTop = null;
+function renderFeed() {
+  const items = events.filter((e) => e.major).slice(-6).reverse();
+  const top = items[0] ? `${items[0].tick}:${items[0].text}` : null;
+  $('feed').innerHTML = items.length ? `<div class="feed-head">NOW</div>` + items.map((e, i) =>
+    `<div class="feed-item k-${e.kind}${i === 0 && top !== feedTop ? ' fresh' : ''}" data-star="${e.stars.at(-1) ?? ''}" style="opacity:${1 - i * 0.13}">
+      <span class="y">${fmtYear(e.year)}</span><span>${esc(e.text)}</span></div>`).join('') : '';
+  feedTop = top;
+}
+$('feed').addEventListener('click', (e) => { const it = e.target.closest('.feed-item'); if (it && it.dataset.star !== '') select(+it.dataset.star); });
+
 function renderLog() {
   const all = $('log-all').checked;
   const list = events.filter((e) => all || e.major).slice(-150);
@@ -627,6 +639,8 @@ $('detail-close').addEventListener('click', closeDetail);
 $('detail-body').addEventListener('click', (e) => {
   const a = e.target.closest('[data-goto-star]');
   if (a) select(+a.dataset.gotoStar);
+  const b = e.target.closest('[data-summarize]');
+  if (b && !b.disabled) requestSummary(+b.dataset.summarize);
 });
 
 let detailOpenState = {};
@@ -694,6 +708,28 @@ function renderSignal(d) {
   return h;
 }
 
+const summaries = new Map(); // civ id -> { text, year, source, pending }
+
+async function requestSummary(cid) {
+  summaries.set(cid, { ...(summaries.get(cid) || {}), pending: true });
+  refreshDetail();
+  try {
+    const r = await api().summarize(cid);
+    summaries.set(cid, r ? { ...r, pending: false } : { pending: false, text: 'No record.', source: 'records' });
+  } catch (e) {
+    summaries.set(cid, { pending: false, text: `Could not summarize: ${e}`, source: 'error' });
+  }
+  refreshDetail();
+}
+
+function renderSummary(c) {
+  const s = summaries.get(c.id);
+  const label = s?.text ? 'Rewrite summary' : 'Summarize recent history';
+  let h = `<div class="summary-box"><button class="btn small" data-summarize="${c.id}" ${s?.pending ? 'disabled' : ''}>${s?.pending ? 'Writing…' : label}</button>`;
+  if (s?.text) h += `<p class="summary">${esc(s.text)}</p><div class="sub">as of year ${fmtYear(s.year)} · ${s.source === 'model' ? 'written by the model' : 'from the records'}</div>`;
+  return h + '</div>';
+}
+
 function renderCiv(c) {
   const lt = c.last_turn || {};
   const thoughts = (lt.thoughts || []).filter((t) => t && t !== '(scripted policy)');
@@ -701,7 +737,7 @@ function renderCiv(c) {
   const labor = Object.entries(c.labor).map(([k, v]) => `<div><span>${esc(k.replace('extract_', 'mine '))}</span> ${(v * 100).toFixed(0)}%<div class="bar"><i style="width:${Math.min(100, v * 100)}%"></i></div></div>`).join('');
   const skills = Object.entries(c.skills).map(([k, v]) => `<div><span>${esc(k.replace('extract_', 'mine '))}</span> ${v < 1 ? (v * 100).toPrecision(3) + '%' : '×' + v.toPrecision(3)}</div>`).join('');
   let h = `<h3>${esc(c.name)} <small>${c.alive ? esc(c.population) : `extinct ${fmtYear(c.death)}`}</small></h3>
-    <p class="species">${esc(c.species)}${c.parent ? ` Settlers from the ${esc(c.parent)}.` : ''}</p>`;
+    <p class="species">${esc(c.species)}${c.parent ? ` Settlers from the ${esc(c.parent)}.` : ''}</p>${renderSummary(c)}`;
   if (lt.year !== undefined) {
     h += `<h4>Year ${fmtYear(lt.year)} — their deliberation${lt.model ? ` <span class="dim">· ${esc(lt.model)}${lt.routine ? ' (routine)' : ''}</span>` : ''}</h4>`;
     h += thoughts.length ? thoughts.slice(0, 4).map((t) => `<div class="thought">${esc(t)}</div>`).join('') : `<div class="sub">${lt.error ? esc(lt.error) : 'no words'}</div>`;
@@ -736,6 +772,7 @@ async function poll() {
       if (events.length > 2000) events = events.slice(-1500);
       for (const e of fresh.slice(-40)) if (e.major && BURST_KINDS[e.kind] && e.stars.length) burst(e.stars.at(-1), BURST_KINDS[e.kind]);
       renderLog();
+      renderFeed();
     }
     const newTick = !SNAP || s.tick !== SNAP.tick;
     SNAP = s;

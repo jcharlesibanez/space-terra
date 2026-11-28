@@ -22,6 +22,10 @@ Useful flags: `--stars N`, `--seed N`, `--years-per-tick Y`, `--backend mlx|olla
 In the window, the **IN SPACE** tab next to the record lists every signal and object in transit. Click one (or a
 craft or beam front in the view) to see its message or inscription, cargo, passengers, route, and who has heard it.
 
+The top-right feed shows the latest major events (click one to jump to its star). In a civilization's panel,
+**Summarize recent history** asks the model for a few sentences on what that civ has been doing lately, written from its
+recorded deeds, failures and plans; scripted runs get a plain account from the records instead.
+
 Each run is logged to `runs/<timestamp>-seed<N>/`: `config.json`, `events.jsonl`, `transcript.jsonl` (full LLM
 conversations) and `replay.jsonl`.
 
